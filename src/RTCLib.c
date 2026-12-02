@@ -34,6 +34,7 @@
  ******************************************************************************/
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "RTCLib.h"
 #include "i2c2.h"
 
@@ -45,16 +46,18 @@ static uint8_t     _rtcI2cAddress;
  * Description:     Initializes the library setting up the selected RTC model 
  *                  and its physical I2C slave address.
  * Precondition:    I2C peripheral module must be initialized beforehand.
- * Parameters:      model - Enum value representing BQ32000, DS1307, or DS3231.
- *                  i2cAddress - The 8-bit or 7-bit I2C write address (e.g., 0xD0).
+ * Parameters:      model - Enum value representing BQ32000, DS1307, DS3231,
+ *                  or PT7C4311.
+ *                  i2cAddress - The 8-bit or 7-bit I2C write address (e.g., DEFAULT_DEVICE_ADDRESS).
  * Return Values:   None
- * Remarks:         None
+ * Remarks:         Calls RTC_StartClock() automatically after storing the
+ *                  model and I2C address.
  ******************************************************************************/
 void RTC_Initialize(RTC_Model_t model, uint8_t i2cAddress){
     _selectedModel = model;
     _rtcI2cAddress = i2cAddress & 0xFE; // Asegura que el bit de lectura/escritura empiece en 0
     
-    // Encendemos el oscilador autom√°ticamente dependiendo del chip
+    // Encendemos el oscilador autom·ticamente dependiendo del chip
     RTC_StartClock();
 }
 
@@ -65,34 +68,35 @@ void RTC_Initialize(RTC_Model_t model, uint8_t i2cAddress){
  * Precondition:    RTC_Initialize must be called first.
  * Parameters:      None
  * Return Values:   None
- * Remarks:         BQ32000 requires bit7=0 to run. DS1307 requires bit7=0 (CH=0).
- *                  DS3231 oscillator runs automatically but checks status logs.
+ * Remarks:         BQ32000 requires bit7=0 to run. DS1307/PT7C4311 require
+ *                  bit7=0 (CH=0). DS3231 oscillator runs automatically.
+ *                  The register is only written when the oscillator is
+ *                  stopped, avoiding unnecessary resets.
  ******************************************************************************/
 void RTC_StartClock(void){
     uint8_t tempReg;
     
     if(_selectedModel == RTC_MODEL_BQ32000){
-        // BQ32000: Bit 7 en 1 detiene el oscilador, en 0 ya est√° corriendo.
+        // BQ32000: Bit 7 en 1 detiene el oscilador, en 0 ya est· corriendo.
         // Si STOP == 0 no se toca el registro: evita reiniciar el cristal en cada
-        // encendido (el BQ32000 conserva STOP entre ciclos de alimentaci√≥n).
-        tempReg = RTC_ReadByte(RTC_SECONDS_ADDRESS);
-        if ((tempReg & 0x80) != 0){
+        // encendido (el BQ32000 conserva STOP entre ciclos de alimentaciÛn).
+        if (RTC_ReadByte(RTC_SECONDS_ADDRESS, &tempReg) && (tempReg & 0x80) != 0) {
             tempReg |= 0x80;
             RTC_WriteByte(RTC_SECONDS_ADDRESS, tempReg);
             tempReg &= 0x7F;
             RTC_WriteByte(RTC_SECONDS_ADDRESS, tempReg);
         }
     } 
-    else if(_selectedModel == RTC_MODEL_DS1307){
-        // DS1307: Bit 7 del registro 0x00 es CH (Clock Halt). Debe ser 0 para que cuente.
-        tempReg = RTC_ReadByte(RTC_SECONDS_ADDRESS);
-        tempReg &= 0x7F; // CH = 0 (reloj corre)
-        RTC_WriteByte(RTC_SECONDS_ADDRESS, tempReg);
+    else if(_selectedModel == RTC_MODEL_DS1307 || _selectedModel == RTC_MODEL_PT7C4311){
+        // DS1307/PT7C4311: Bit 7 es CH (Clock Halt). Debe ser 0 para que cuente.
+        // Solo se escribe si CH==1 para no tocar el registro innecesariamente.
+        if (RTC_ReadByte(RTC_SECONDS_ADDRESS, &tempReg) && (tempReg & 0x80) != 0) {
+            tempReg &= 0x7F; // CH = 0 (reloj corre)
+            RTC_WriteByte(RTC_SECONDS_ADDRESS, tempReg);
+        }
     }
     else if(_selectedModel == RTC_MODEL_DS3231){
-        // DS3231: El cristal est√° integrado y siempre corre, pero se puede limpiar 
-        // el bit EOSC en el registro de control (0x0E) si fuera necesario.
-        // Por simplicidad, se puede dejar vac√≠o o limpiar alarmas.
+        // DS3231: El cristal est· integrado y siempre corre.
     }
 }
 
@@ -103,7 +107,8 @@ void RTC_StartClock(void){
  * Precondition:    None
  * Parameters:      None
  * Return Values:   true if the device responds before timeout, false otherwise.
- * Remarks:         Internal use only. Returns 1 if acknowledged, 0 on timeout.
+ * Remarks:         Internal use only. Polls up to 500 times before reporting
+ *                  a timeout.
  ******************************************************************************/
 static bool RTC_WaitReady(void){
     uint16_t timeout = 500;
@@ -123,80 +128,88 @@ static bool RTC_WaitReady(void){
 }
 
 /*******************************************************************************
- * Function:        void RTC_WriteByte(uint8_t addr, uint8_t data)
+ * Function:        bool RTC_WriteByte(uint8_t addr, uint8_t data)
  * Description:     Writes a single byte of data to a specific register address.
  * Precondition:    I2C module must be initialized.
  * Parameters:      addr - Target register address.
  *                  data - Data byte to be written.
- * Return Values:   None
+ * Return Values:   true on success, false on I2C timeout.
  * Remarks:         None
  ******************************************************************************/
-void RTC_WriteByte(uint8_t addr, uint8_t data){
+bool RTC_WriteByte(uint8_t addr, uint8_t data){
     if(RTC_WaitReady()){
         I2C2_Send(addr);     
         I2C2_Send(data);    
         I2C2_Stop();
+        return true;
     }
+    return false;
 }
 
 /*******************************************************************************
- * Function:        uint8_t RTC_ReadByte(uint8_t addr)
+ * Function:        bool RTC_ReadByte(uint8_t addr, uint8_t *data)
  * Description:     Reads a single byte of data from a specific register address.
  * Precondition:    I2C module must be initialized.
  * Parameters:      addr - Target register address to read from.
- * Return Values:   The byte received from the RTC register.
- * Remarks:         None
+ *                  data - Pointer where the received byte is stored on success.
+ * Return Values:   true if the byte was read, false on I2C timeout.
+ * Remarks:         Uses a repeated start and sends NACK after the single byte.
  ******************************************************************************/
-uint8_t RTC_ReadByte(uint8_t addr){
-    uint8_t data = 0;
-    
+bool RTC_ReadByte(uint8_t addr, uint8_t *data){
+    if (data == NULL) {
+        return false;
+    }
     if (RTC_WaitReady()) {
         I2C2_Send(addr);
-        I2C2_Start();
+        I2C2_ReStart();
         I2C2_Send(_rtcI2cAddress | RTC_READ_BIT);
-        data = I2C2_Read();
+        *data = I2C2_Read();
+        I2C2_Send_NACK();
         I2C2_Stop();
+        return true;
     }
-    
-    return data;
+    return false;
 }
 
 /*******************************************************************************
- * Function:        void RTC_WriteBytes(uint8_t addr, uint8_t *data, uint8_t len)
+ * Function:        bool RTC_WriteBytes(uint8_t addr, const uint8_t *data, uint8_t len)
  * Description:     Writes multiple consecutive bytes starting from a given 
  *                  register address using a data pointer.
  * Precondition:    I2C module must be initialized.
  * Parameters:      addr - Starting register address (0x00 to 0xFF).
- *                  data - Pointer to the array containing the bytes to write.
+ *                  data - Pointer to the const array containing the bytes to write.
  *                  len  - Number of bytes to be written.
- * Return Values:   None
+ * Return Values:   true on success, false on I2C timeout.
  * Remarks:         None
  ******************************************************************************/
-void RTC_WriteBytes(uint8_t addr, uint8_t *data, uint8_t len){
+bool RTC_WriteBytes(uint8_t addr, const uint8_t *data, uint8_t len){
     if(RTC_WaitReady()){          
         I2C2_Send(addr);       
         for(uint8_t i=0; i<len; i++){     
             I2C2_Send(*data++);
         }
         I2C2_Stop();              
+        return true;
     }
+    return false;
 }
 
 /*******************************************************************************
- * Function:        void RTC_ReadBytes(uint8_t addr, uint8_t *data, uint8_t len)
+ * Function:        bool RTC_ReadBytes(uint8_t addr, uint8_t *data, uint8_t len)
  * Description:     Reads multiple consecutive bytes starting from a given 
  *                  register address and stores them in an array.
  * Precondition:    I2C module must be initialized.
  * Parameters:      addr - Starting register address.
  *                  data - Pointer to the destination array.
  *                  len  - Number of bytes to read.
- * Return Values:   None (Read bytes are returned in data array).
- * Remarks:         None
+ * Return Values:   true on success, false on I2C timeout.
+ * Remarks:         Sends ACK after every byte except the last one, which
+ *                  receives NACK.
  ******************************************************************************/
-void RTC_ReadBytes(uint8_t addr, uint8_t *data, uint8_t len){
+bool RTC_ReadBytes(uint8_t addr, uint8_t *data, uint8_t len){
     if(RTC_WaitReady()){                       
         I2C2_Send(addr);                      
-        I2C2_Start();                            
+        I2C2_ReStart();                            
         I2C2_Send(_rtcI2cAddress | RTC_READ_BIT); 
          for(uint8_t i = 0; i<len; i++){
             data[i] = I2C2_Read();     
@@ -206,8 +219,10 @@ void RTC_ReadBytes(uint8_t addr, uint8_t *data, uint8_t len){
                 I2C2_Send_NACK();
             }
          }
-        I2C2_Stop();                           
+        I2C2_Stop();
+        return true;
     }
+    return false;
 }
 
 /*******************************************************************************
@@ -240,16 +255,16 @@ inline uint8_t BCD_to_DEC(uint8_t bcd){
 }
 
 /*******************************************************************************
- * Function:        void RTC_SetTime(const Time_t *time)
+ * Function:        bool RTC_SetTime(const Time_t *time)
  * Description:     Converts and sets the time parameters into the RTC 
  *                  hardware time registers.
  * Precondition:    None
  * Parameters:      time - Pointer to a constant Time_t structure containing hours, 
  *                  minutes, seconds, and timeMode.
- * Return Values:   None
+ * Return Values:   true on success, false on I2C timeout.
  * Remarks:         Supports AM, PM, and 24-Hour modes formatting.
  ******************************************************************************/
-void RTC_SetTime(const Time_t *time){
+bool RTC_SetTime(const Time_t *time){
     uint8_t dataBuff[3];
     uint8_t HourBcd;
     
@@ -257,7 +272,7 @@ void RTC_SetTime(const Time_t *time){
     dataBuff[1] = DEC_to_BCD(time->minutes);
     HourBcd = DEC_to_BCD(time->hours);
     
-    // Solo aplicar m√°scaras AM/PM si el chip NO es el BQ32000 y se seleccion√≥ el modo
+    // Solo aplicar m·scaras AM/PM si el chip NO es el BQ32000 y se seleccionÛ el modo
     if (_selectedModel != RTC_MODEL_BQ32000){
         if (time->timeMode == PM_Time) {
             HourBcd |= 0x60; // 12-Hour Mode + PM
@@ -267,7 +282,7 @@ void RTC_SetTime(const Time_t *time){
     }
     dataBuff[2] = HourBcd;
     
-    RTC_WriteBytes(RTC_SECONDS_ADDRESS, dataBuff, 3);
+    return RTC_WriteBytes(RTC_SECONDS_ADDRESS, dataBuff, 3);
 }
 
 /*******************************************************************************
@@ -276,26 +291,29 @@ void RTC_SetTime(const Time_t *time){
  *                  them from BCD to decimal, and performs data validation.
  * Precondition:    None
  * Parameters:      result - Pointer to Time_t structure where decoded time is saved.
- * Return Values:   true if reading is successful and ranges are valid, false otherwise.
+ * Return Values:   true if the read succeeds and ranges are valid; false on
+ *                  I2C timeout or invalid data.
  * Remarks:         Applies 0x7F mask to filter out the STOP oscillator bit.
  ******************************************************************************/
 bool RTC_GetTime(Time_t *result) {
     uint8_t dataBuff[3];
 
-    RTC_ReadBytes(RTC_SECONDS_ADDRESS, dataBuff, 3);
+    if (!RTC_ReadBytes(RTC_SECONDS_ADDRESS, dataBuff, 3)) {
+        return false;
+    }
 
     // El BQ32000 y el DS1307 usan el Bit 7 de los segundos para banderas del oscilador.
     // Lo filtramos de forma segura con un bitwise AND (0x7F)
     result->seconds = BCD_to_DEC(dataBuff[0] & 0x7F);
     result->minutes = BCD_to_DEC(dataBuff[1]);
     
-    // Decodificar horas seg√∫n el chip y su configuraci√≥n interna
+    // Decodificar horas seg˙n el chip y su configuraciÛn interna
     if (_selectedModel != RTC_MODEL_BQ32000 && (dataBuff[2] & 0x40)) {
-        // Si el bit 6 est√° arriba, significa modo 12 Horas activo en DS1307/DS3231
+        // Si el bit 6 est· arriba, significa modo 12 Horas activo en DS1307/DS3231
         result->hours = BCD_to_DEC(dataBuff[2] & 0x1F);
         result->timeMode = (dataBuff[2] & 0x20) ? PM_Time : AM_Time;
     } else {
-        // Modo 24 Horas est√°ndar (Para el BQ32000)
+        // Modo 24 Horas est·ndar (Para el BQ32000)
         result->hours   = BCD_to_DEC(dataBuff[2] & 0x3F);
         result->timeMode = TwentyFourHoursMode;
     }
@@ -308,23 +326,23 @@ bool RTC_GetTime(Time_t *result) {
 }
 
 /*******************************************************************************
- * Function:        void RTC_SetDate(const Date_t *date)
+ * Function:        bool RTC_SetDate(const Date_t *date)
  * Description:     Converts and updates the RTC calendar registers with the 
  *                  provided date structure parameters.
  * Precondition:    None
  * Parameters:      date - Pointer to a constant Date_t structure containing 
  *                  year, month, day, and weekday.
- * Return Values:   None
+ * Return Values:   true on success, false on I2C timeout.
  * Remarks:         Converts the year to short format (e.g., 25 for 2025).
  ******************************************************************************/
-void RTC_SetDate(const Date_t *date){
+bool RTC_SetDate(const Date_t *date){
     uint8_t dataBuff[4];
     dataBuff[0] = DEC_to_BCD(date->weekday);
     dataBuff[1] = DEC_to_BCD(date->day);    
     dataBuff[2] = DEC_to_BCD(date->month);  
     dataBuff[3] = DEC_to_BCD((uint8_t)(date->year % 100));
 
-    RTC_WriteBytes(RTC_NUMBER_DAY_ADDRESS, dataBuff, 4);
+    return RTC_WriteBytes(RTC_NUMBER_DAY_ADDRESS, dataBuff, 4);
 }
 
 /*******************************************************************************
@@ -333,20 +351,29 @@ void RTC_SetDate(const Date_t *date){
  *                  to decimal, and validates parameters.
  * Precondition:    None
  * Parameters:      result - Pointer to Date_t structure where decoded date is saved.
- * Return Values:   true if parsing and validation succeed, false on bounds error.
- * Remarks:         None
+ * Return Values:   true if parsing and validation succeed; false on I2C
+ *                  timeout, invalid BCD, or out-of-range values.
+ * Remarks:         Valid year range is 2020-2099.
  ******************************************************************************/
 bool RTC_GetDate(Date_t *result) {
     uint8_t dataBuff[4];
 
-    RTC_ReadBytes(RTC_NUMBER_DAY_ADDRESS, dataBuff, 4);
+    if (!RTC_ReadBytes(RTC_NUMBER_DAY_ADDRESS, dataBuff, 4)) {
+        return false;
+    }
     
+    // El byte del ano debe ser BCD valido (ambos nibbles 0-9) antes de convertirlo.
+    if ((dataBuff[3] >> 4) > 9 || (dataBuff[3] & 0x0F) > 9) {
+        return false;
+    }
+
     result->weekday = dataBuff[0];
     result->day   = BCD_to_DEC(dataBuff[1]);
     result->month = BCD_to_DEC(dataBuff[2]);
     result->year  = BCD_to_DEC(dataBuff[3]) + 2000;
 
-    if (result->month < 1 || result->month > 12 || 
+    if (result->year < 2020 || result->year > 2099 ||
+        result->month < 1 || result->month > 12 || 
         result->day < 1   || result->day > 31   || 
         result->weekday < 1 || result->weekday > 7) {
         return false;
