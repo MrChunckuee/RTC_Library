@@ -21,11 +21,13 @@ extern "C" {
     typedef enum {
         RTC_MODEL_BQ32000 = 0,
         RTC_MODEL_DS1307,
-        RTC_MODEL_DS3231
+        RTC_MODEL_DS3231,
+        RTC_MODEL_PT7C4311
     } RTC_Model_t;
 
-    // Direcciones I2C por defecto de fábrica (por si el usuario quiere usarlas)
-    #define BQ32000_DEVICE_ADDRESS      0xD0
+    // Direcciones I2C por defecto de fábrica
+    #define DEFAULT_DEVICE_ADDRESS      0xD0
+    #define BQ32000_DEVICE_ADDRESS      DEFAULT_DEVICE_ADDRESS
 
     #define RTC_WRITE_BIT           0x00
     #define RTC_READ_BIT            0x01
@@ -65,13 +67,13 @@ extern "C" {
     /*********** P R O T O T Y P E S **********************************************/
     void RTC_Initialize(RTC_Model_t model, uint8_t i2cAddress);
     void RTC_StartClock(void);
-    void RTC_WriteByte(uint8_t addr, uint8_t data);
-    uint8_t RTC_ReadByte(uint8_t addr);
-    void RTC_WriteBytes(uint8_t addr, uint8_t *data, uint8_t len);
-    void RTC_ReadBytes(uint8_t addr, uint8_t *data, uint8_t len);
-    void RTC_SetTime(const Time_t *time);
+    bool RTC_WriteByte(uint8_t addr, uint8_t data);
+    bool RTC_ReadByte(uint8_t addr, uint8_t *data);
+    bool RTC_WriteBytes(uint8_t addr, const uint8_t *data, uint8_t len);
+    bool RTC_ReadBytes(uint8_t addr, uint8_t *data, uint8_t len);
+    bool RTC_SetTime(const Time_t *time);
     bool RTC_GetTime(Time_t *result);
-    void RTC_SetDate(const Date_t *date);
+    bool RTC_SetDate(const Date_t *date);
     bool RTC_GetDate(Date_t *result);
 
 
@@ -80,4 +82,3 @@ extern "C" {
 #endif
 
 #endif	/* RTCLIB_H */
-

@@ -6,6 +6,7 @@ A C library for interfacing with Real-Time Clock (RTC) modules using Microchip P
 * **Struct Configuration:** Uses a structure-based initialization for easy integration.
 * **Time & Date Management:** Easily read and write hours, minutes, seconds, day of the week, day of the month, month, and year.
 * **BCD Functions:** Includes commands for BCD (Binary Coded Decimal) conversion and direct register configuration.
+* **Error Reporting:** Read and write functions return `bool`, so I2C timeouts can be detected and handled.
 
 ## Supported / Tested Devices
 This library is designed to work with standard I2C RTC integrated circuits. The following chips have been explicitly tested and verified:
@@ -13,7 +14,7 @@ This library is designed to work with standard I2C RTC integrated circuits. The 
 | Microcontroller | RTC Chip | Status | Notes | Resources |
 | :--- | :--- | :--- | :--- | :--- |
 | **PIC18F25K22** | **TI BQ32000** | ✔ Fully Tested | Verified via physical hardware implementation. | [I2C Library](https://github.com/MrChunckuee/XC8-PIC18F25K22-Peripheral_Library) |
-| *Generic PIC16 / PIC18* | **DS1307 / DS3231** | ⚠ Compatible | Compatible via standard I2C register mapping. | |
+| *Generic PIC16 / PIC18* | **DS1307 / DS3231 / PT7C4311** | ⚠ Compatible | Compatible via standard I2C register mapping. | |
 
 ## Hardware Connection
 Typical connection for I2C operation (using a standard module like Tiny RTC):
@@ -41,7 +42,7 @@ void main(void) {
     SYSTEM_Initialize();
     I2C_Initialize();
     
-    // Initialize RTC module BQ32000
+    // Initialize RTC module BQ32000 (also starts the oscillator)
     RTC_Initialize(RTC_MODEL_BQ32000, BQ32000_DEVICE_ADDRESS);
     
     // Initialize time and date structures
@@ -49,15 +50,18 @@ void main(void) {
     Date_t fechaInicial = {.year = 2026, .month = 5, .day = 17, .weekday = Sunday};
     
     // Set initial time and date to the RTC
-    RTC_SetTime(&horaInicial);
-    RTC_SetDate(&fechaInicial);
+    if (!RTC_SetTime(&horaInicial)) {
+        // Handle I2C write error
+    }
+    if (!RTC_SetDate(&fechaInicial)) {
+        // Handle I2C write error
+    }
     
     while(1) {
         // Read current time and date from RTC
-        RTC_GetTime(&current_time);
-        RTC_GetDate(&current_date);
-        
-        // Your application logic (e.g., print time/date or log data)
+        if (RTC_GetTime(&current_time) && RTC_GetDate(&current_date)) {
+            // Your application logic (e.g., print time/date or log data)
+        }
         __delay_ms(1000);
     }
 }
